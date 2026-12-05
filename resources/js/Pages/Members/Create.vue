@@ -1,6 +1,8 @@
 <script setup>
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { useForm, Link } from '@inertiajs/vue3';
+import { ref, watch, onBeforeUnmount } from 'vue';
+import axios from 'axios';
 
 const form = useForm({
     nama: '',
@@ -9,10 +11,84 @@ const form = useForm({
     foto: null,
 });
 
+const pratinjau = ref(null);
+
+function pilihFoto(event) {
+    const berkas = event.target.files[0] ?? null;
+    form.foto = berkas;
+    pratinjau.value = berkas ? URL.createObjectURL(berkas) : null;
+}
+
+// ---------- Validasi realtime NIS/NIM ----------
+// statusNis berisi salah satu dari: '' (belum diperiksa), 'memeriksa', 'tersedia',
+// 'terpakai', 'gagal'
+const statusNis = ref('');
+// timerNis = hitungan mundur debounce; permintaanNis = pembatal untuk permintaan
+// Axios yang sedang berjalan
+let timerNis = null;
+let permintaanNis = null;
+
+// Bertanya ke server: apakah NIS/NIM yang sedang diketik sudah dipakai anggota
+// lain?
+async function periksaNis() {
+    // Batalkan permintaan sebelumnya yang belum selesai
+    if (permintaanNis) {
+        permintaanNis.abort();
+    }
+    permintaanNis = new AbortController();
+
+    statusNis.value = 'memeriksa';
+
+    try {
+        const respons = await axios.get('/members/cek-nis', {
+            params: {
+                nis_nim: form.nis_nim.trim(),
+            },
+            signal: permintaanNis.signal,
+        });
+        // Server membalas {"tersedia": true} atau {"tersedia": false}
+        statusNis.value = respons.data.tersedia ? 'tersedia' : 'terpakai';
+    } catch (error) {
+        // Permintaan yang sengaja dibatalkan bukan kesalahan
+        if (axios.isCancel(error)) {
+            return;
+        }
+        statusNis.value = 'gagal';
+    }
+}
+
+// Dijalankan setiap kali isi kolom NIS/NIM berubah
+watch(() => form.nis_nim, (nilai) => {
+    clearTimeout(timerNis);
+
+    // Kolom dikosongkan: batalkan permintaan dan hapus pesan
+    if (!nilai || nilai.trim() === '') {
+        if (permintaanNis) {
+            permintaanNis.abort();
+        }
+        statusNis.value = '';
+        return;
+    }
+
+    // Tunggu 500 milidetik setelah ketikan terakhir, baru bertanya ke server
+    timerNis = setTimeout(periksaNis, 500);
+});
+
 function simpan() {
     // Inertia otomatis mengubah request menjadi multipart/form-data karena ada file (foto)
-    form.post(route('members.store'));
+    form.post('/members');
 }
+
+// Saat halaman ditinggalkan, hentikan timer dan permintaan yang masih berjalan
+onBeforeUnmount(() => {
+    clearTimeout(timerNis);
+    if (permintaanNis) {
+        permintaanNis.abort();
+    }
+    if (pratinjau.value) {
+        URL.revokeObjectURL(pratinjau.value);
+    }
+});
 </script>
 
 <template>
@@ -30,7 +106,24 @@ function simpan() {
                 <div>
                     <label class="block">NIS/NIM</label>
                     <input v-model="form.nis_nim" type="text" class="border w-full px-2 py-1">
-                    <div v-if="form.errors.nis_nim" class="text-red-600 text-sm">{{ form.errors.nis_nim }}</div>
+
+                    <!-- Pesan hasil pemeriksaan realtime; hanya satu yang tampil sesuai statusNis -->
+                    <div v-if="statusNis === 'memeriksa'" class="text-gray-500 text-sm mt-1">
+                        Memeriksa NIS/NIM...
+                    </div>
+                    <div v-else-if="statusNis === 'tersedia'" class="text-green-700 text-sm mt-1">
+                        NIS/NIM ini tersedia.
+                    </div>
+                    <div v-else-if="statusNis === 'terpakai'" class="text-red-600 text-sm mt-1">
+                        NIS/NIM ini sudah terdaftar. Gunakan nomor lain.
+                    </div>
+                    <div v-else-if="statusNis === 'gagal'" class="text-yellow-700 text-sm mt-1">
+                        Pemeriksaan otomatis gagal. Anda tetap dapat menyimpan; server akan memeriksa ulang.
+                    </div>
+
+                    <div v-if="form.errors.nis_nim" class="text-red-600 text-sm mt-1">
+                        {{ form.errors.nis_nim }}
+                    </div>
                 </div>
 
                 <div>
@@ -44,14 +137,24 @@ function simpan() {
                     <input
                         type="file"
                         accept="image/*"
-                        @input="form.foto = $event.target.files[0]"
+                        @input="pilihFoto($event)"
                         class="block mt-1"
+                    >
+                    <img
+                        v-if="pratinjau"
+                        :src="pratinjau"
+                        alt="Pratinjau foto"
+                        class="h-20 w-20 object-cover mt-2 border"
                     >
                     <div v-if="form.errors.foto" class="text-red-600 text-sm">{{ form.errors.foto }}</div>
                 </div>
 
                 <div class="pt-2 flex items-center gap-3">
-                    <button type="submit" :disabled="form.processing" class="bg-blue-600 text-white px-4 py-1 rounded">
+                    <button
+                        type="submit"
+                        :disabled="form.processing || statusNis === 'terpakai'"
+                        class="bg-blue-600 text-white px-4 py-1 rounded disabled:opacity-50"
+                    >
                         Simpan
                     </button>
                     <Link href="/members" class="text-gray-600">Batal</Link>
