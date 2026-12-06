@@ -9,7 +9,13 @@ class Loan extends Model
 {
     use HasFactory;
 
-    protected $fillable = ['book_id', 'member_id', 'tanggal_pinjam', 'tanggal_kembali_rencana', 'status'];
+    protected $fillable = [
+        'book_id',
+        'member_id',
+        'tanggal_pinjam',
+        'tanggal_kembali_rencana',
+        'status',
+    ];
 
     public function book()
     {
